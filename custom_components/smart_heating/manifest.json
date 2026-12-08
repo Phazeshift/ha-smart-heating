@@ -1,13 +1,13 @@
 {
   "domain": "smart_heating",
   "name": "Smart Heating",
-  "version": "0.2.0",
+  "codeowners": ["@Phazeshift"],
   "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Phazeshift/ha-smart-heating",
   "integration_type": "hub",
   "iot_class": "calculated",
-  "documentation": "https://github.com/Phazeshift/ha-smart-heating",
   "issue_tracker": "https://github.com/Phazeshift/ha-smart-heating/issues",
-  "codeowners": ["@Phazeshift"],
-  "dependencies": [],
-  "requirements": []
+  "requirements": [],
+  "version": "0.2.0"
 }
