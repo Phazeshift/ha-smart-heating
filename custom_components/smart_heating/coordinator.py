@@ -1,0 +1,335 @@
+"""Coordinator for the Smart Heating integration."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+)
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from .const import (
+    ATTR_CURRENT_TEMPERATURE,
+    ATTR_HVAC_ACTION,
+    ATTR_TARGET_TEMPERATURE,
+    CONF_DRY_RUN,
+    CONF_FROST_PROTECTION,
+    CONF_FROST_SETPOINT,
+    CONF_HYSTERESIS,
+    CONF_MASTER_ENABLE,
+    CONF_MIN_OFF_TIME,
+    CONF_MIN_ON_TIME,
+    CONF_OFF_DELAY,
+    CONF_PRESENCE_ENTITIES,
+    CONF_RELAY_SWITCH,
+    CONF_TRV_ENTITIES,
+    DEFAULT_DRY_RUN,
+    DEFAULT_FROST_PROTECTION,
+    DEFAULT_FROST_SETPOINT,
+    DEFAULT_HYSTERESIS,
+    DEFAULT_MIN_OFF_TIME,
+    DEFAULT_MIN_ON_TIME,
+    DEFAULT_OFF_DELAY,
+    DOMAIN,
+)
+from .logic import (
+    ControllerConfig,
+    HeatingDecision,
+    PresenceReading,
+    Reason,
+    RelayAction,
+    TrvReading,
+    evaluate,
+    plan_relay_action,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _as_float(value: Any) -> float | None:
+    """Coerce a value to float, returning None when not possible."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _get_float(data: dict[str, Any], key: str, default: float) -> float:
+    """Read a float from config with a fallback default."""
+    value = _as_float(data.get(key))
+    return default if value is None else value
+
+
+class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
+    """Evaluates heating demand and drives the relay."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Initialize the coordinator."""
+        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=None)
+        self.entry = entry
+        self.config_data: dict[str, Any] = {**entry.data, **entry.options}
+        self._dry_run = bool(
+            self.config_data.get(CONF_DRY_RUN, DEFAULT_DRY_RUN)
+        )
+        self.controller_config = ControllerConfig(
+            hysteresis=_get_float(
+                self.config_data, CONF_HYSTERESIS, DEFAULT_HYSTERESIS
+            ),
+            frost_protection=bool(
+                self.config_data.get(
+                    CONF_FROST_PROTECTION, DEFAULT_FROST_PROTECTION
+                )
+            ),
+            frost_setpoint=_get_float(
+                self.config_data, CONF_FROST_SETPOINT, DEFAULT_FROST_SETPOINT
+            ),
+        )
+        self._min_on_time = _get_float(
+            self.config_data, CONF_MIN_ON_TIME, DEFAULT_MIN_ON_TIME
+        )
+        self._min_off_time = _get_float(
+            self.config_data, CONF_MIN_OFF_TIME, DEFAULT_MIN_OFF_TIME
+        )
+        self._off_delay = _get_float(
+            self.config_data, CONF_OFF_DELAY, DEFAULT_OFF_DELAY
+        )
+        self._unsubs: list[Callable[[], None]] = []
+        self._tracked = self._collect_tracked_entities()
+        self._last_on: float | None = None
+        self._last_off: float | None = None
+        self._off_pending_since: float | None = None
+        self._cancel_timer: Callable[[], None] | None = None
+        self._pending_tasks: set[asyncio.Task] = set()
+        self._pending_service: str | None = None
+
+    def _collect_tracked_entities(self) -> set[str]:
+        tracked: set[str] = set(self.config_data.get(CONF_TRV_ENTITIES, []))
+        tracked.update(self.config_data.get(CONF_PRESENCE_ENTITIES, []))
+        master = self.config_data.get(CONF_MASTER_ENABLE)
+        if master:
+            tracked.add(master)
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        if relay and not self._dry_run:
+            tracked.add(relay)
+        return tracked
+
+    @property
+    def dry_run(self) -> bool:
+        """Return whether the controller is running without actuation."""
+        return self._dry_run
+
+    async def async_start(self) -> None:
+        """Compute the initial decision, start listening, and reconcile."""
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        if relay and not self._dry_run:
+            state = self.hass.states.get(relay)
+            if state is not None and state.state == STATE_ON:
+                self._last_on = time.monotonic()
+        decision = self._build_decision()
+        self.async_set_updated_data(decision)
+        if self._tracked:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self._tracked),
+                    self._handle_state_change,
+                )
+            )
+        self._reconcile(decision)
+
+    async def async_stop(self) -> None:
+        """Stop listening and cancel any scheduled work."""
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        self._cancel_pending_timer()
+        for task in list(self._pending_tasks):
+            task.cancel()
+        self._pending_tasks.clear()
+
+    @callback
+    def _handle_state_change(self, event: Event) -> None:
+        """Recompute on any relevant state change and reconcile the relay."""
+        self._track_relay_transition(event)
+        self._reevaluate()
+
+    @callback
+    def _reevaluate(self) -> None:
+        """Rebuild the decision and reconcile the relay."""
+        decision = self._build_decision()
+        self.async_set_updated_data(decision)
+        self._reconcile(decision)
+
+    @callback
+    def _handle_timer(self, now: datetime) -> None:
+        """Handle a scheduled re-evaluation."""
+        self._cancel_timer = None
+        self._reevaluate()
+
+    @callback
+    def _track_relay_transition(self, event: Event) -> None:
+        """Record when the physical relay turns on or off."""
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        if event.data.get("entity_id") != relay:
+            return
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if new_state is None:
+            return
+        now = time.monotonic()
+        if new_state.state == STATE_ON:
+            if old_state is None or old_state.state != STATE_ON:
+                self._last_on = now
+        elif new_state.state == STATE_OFF:
+            if old_state is None or old_state.state != STATE_OFF:
+                self._last_off = now
+
+    def _inputs_ready(self) -> bool:
+        """Return whether all configured input entities exist yet."""
+        required = list(self.config_data.get(CONF_TRV_ENTITIES, []))
+        required += list(self.config_data.get(CONF_PRESENCE_ENTITIES, []))
+        master = self.config_data.get(CONF_MASTER_ENABLE)
+        if master:
+            required.append(master)
+        return all(
+            self.hass.states.get(entity_id) is not None
+            for entity_id in required
+        )
+
+    def _build_decision(self) -> HeatingDecision:
+        """Build readings from the current states and evaluate them."""
+        trvs: list[TrvReading] = []
+        for entity_id in self.config_data.get(CONF_TRV_ENTITIES, []):
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                trvs.append(TrvReading(entity_id=entity_id))
+                continue
+            attributes = state.attributes
+            trvs.append(
+                TrvReading(
+                    entity_id=entity_id,
+                    state=state.state,
+                    hvac_action=attributes.get(ATTR_HVAC_ACTION),
+                    target_temperature=_as_float(
+                        attributes.get(ATTR_TARGET_TEMPERATURE)
+                    ),
+                    current_temperature=_as_float(
+                        attributes.get(ATTR_CURRENT_TEMPERATURE)
+                    ),
+                )
+            )
+
+        presence: list[PresenceReading] = []
+        for entity_id in self.config_data.get(CONF_PRESENCE_ENTITIES, []):
+            state = self.hass.states.get(entity_id)
+            presence.append(
+                PresenceReading(
+                    entity_id=entity_id,
+                    state=state.state if state is not None else None,
+                )
+            )
+
+        master_state: str | None = None
+        master_entity_id = self.config_data.get(CONF_MASTER_ENABLE)
+        if master_entity_id:
+            master = self.hass.states.get(master_entity_id)
+            master_state = master.state if master is not None else None
+
+        return evaluate(
+            self.controller_config, trvs, presence, master_state
+        )
+
+    def _reconcile(self, decision: HeatingDecision) -> None:
+        """Apply short-cycle protection and drive the relay accordingly."""
+        if self._dry_run:
+            self._cancel_pending_timer()
+            return
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        if not relay:
+            return
+        state = self.hass.states.get(relay)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._cancel_pending_timer()
+            return
+        if not self._inputs_ready():
+            self._cancel_pending_timer()
+            return
+
+        relay_on = state.state == STATE_ON
+        now = time.monotonic()
+        desired_on = decision.heating
+
+        if desired_on or not relay_on:
+            self._off_pending_since = None
+        elif self._off_pending_since is None:
+            self._off_pending_since = now
+
+        base = (
+            self._off_pending_since
+            if self._off_pending_since is not None
+            else now
+        )
+        plan = plan_relay_action(
+            desired_on=desired_on,
+            relay_on=relay_on,
+            safety_override=decision.reason is Reason.HEATING_FROST,
+            now=now,
+            last_on=self._last_on,
+            last_off=self._last_off,
+            min_on_time=self._min_on_time,
+            min_off_time=self._min_off_time,
+            off_ready_at=base + self._off_delay,
+        )
+
+        self._cancel_pending_timer()
+        if plan.action is RelayAction.TURN_ON:
+            self._schedule_relay("turn_on")
+        elif plan.action is RelayAction.TURN_OFF:
+            self._schedule_relay("turn_off")
+        elif plan.action is RelayAction.WAIT:
+            self._cancel_timer = async_call_later(
+                self.hass, plan.wait, self._handle_timer
+            )
+
+    def _schedule_relay(self, service: str) -> None:
+        """Schedule a relay service call, avoiding duplicates."""
+        if self._pending_service == service:
+            return
+        self._pending_service = service
+        task = self.hass.async_create_task(self._async_set_relay(service))
+        self._pending_tasks.add(task)
+        task.add_done_callback(self._pending_tasks.discard)
+
+    async def _async_set_relay(self, service: str) -> None:
+        """Call the relay switch service."""
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        try:
+            if self._dry_run or not relay:
+                return
+            _LOGGER.debug("Calling switch.%s on %s", service, relay)
+            await self.hass.services.async_call(
+                "switch", service, {"entity_id": relay}, blocking=True
+            )
+        finally:
+            self._pending_service = None
+
+    def _cancel_pending_timer(self) -> None:
+        """Cancel a scheduled re-evaluation, if any."""
+        if self._cancel_timer is not None:
+            self._cancel_timer()
+            self._cancel_timer = None

@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Smart Heating",
+        "description": "Select the entities the controller will orchestrate.",
+        "data": {
+          "trv_entities": "TRV climate entities",
+          "presence_entities": "Presence entities (person / device_tracker)",
+          "master_enable": "Master enable boolean",
+          "relay_switch": "Heating relay switch",
+          "dry_run": "Dry run (no relay actuation)",
+          "hysteresis": "Temperature hysteresis",
+          "min_on_time": "Minimum on time",
+          "min_off_time": "Minimum off time",
+          "off_delay": "Demand-off delay",
+          "frost_protection": "Enable frost protection",
+          "frost_setpoint": "Frost protection setpoint"
+        }
+      }
+    },
+    "error": {
+      "relay_required": "Select a relay switch or enable dry run."
+    },
+    "abort": {
+      "already_configured": "This configuration is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Smart Heating options",
+        "description": "Adjust the controller configuration.",
+        "data": {
+          "trv_entities": "TRV climate entities",
+          "presence_entities": "Presence entities (person / device_tracker)",
+          "master_enable": "Master enable boolean",
+          "relay_switch": "Heating relay switch",
+          "dry_run": "Dry run (no relay actuation)",
+          "hysteresis": "Temperature hysteresis",
+          "min_on_time": "Minimum on time",
+          "min_off_time": "Minimum off time",
+          "off_delay": "Demand-off delay",
+          "frost_protection": "Enable frost protection",
+          "frost_setpoint": "Frost protection setpoint"
+        }
+      }
+    },
+    "error": {
+      "relay_required": "Select a relay switch or enable dry run."
+    }
+  }
+}

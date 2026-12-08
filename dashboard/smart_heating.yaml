@@ -1,0 +1,53 @@
+title: Smart Heating
+views:
+  - title: Heating
+    path: heating
+    icon: mdi:radiator
+    cards:
+      - type: markdown
+        content: |
+          {% set reasons = {
+            'heating': 'Heating - demand and someone home',
+            'heating_frost': 'Heating - frost protection',
+            'off_master': 'Off - master switch disabled',
+            'off_nobody_home': 'Off - nobody home',
+            'off_no_demand': 'Off - no demand'
+          } %}
+          ### Status
+
+          **State:** {{ reasons.get(states('sensor.smart_heating_reason'), states('sensor.smart_heating_reason')) }}
+
+          **Mode:** {{ 'Dry run (relay not actuated)' if state_attr('switch.smart_heating_output', 'dry_run') else 'Live' }}
+
+          **Demanding TRVs:** {{ (state_attr('binary_sensor.smart_heating_demand', 'demanding') or []) | join(', ') or 'none' }}
+
+          **Frost protection:** {{ 'active' if state_attr('binary_sensor.smart_heating_demand', 'frost_active') else 'inactive' }}
+      - type: glance
+        title: Overview
+        entities:
+          - entity: switch.smart_heating_output
+            name: Heating
+          - entity: binary_sensor.smart_heating_enabled
+            name: Enabled
+          - entity: binary_sensor.smart_heating_presence
+            name: Someone home
+          - entity: binary_sensor.smart_heating_demand
+            name: Demand
+      - type: history-graph
+        title: Last 24 hours
+        hours_to_show: 24
+        entities:
+          - entity: switch.smart_heating_output
+            name: Heating output
+          - entity: binary_sensor.smart_heating_demand
+            name: Demand
+          - entity: binary_sensor.smart_heating_presence
+            name: Presence
+      - type: entities
+        title: Details
+        entities:
+          - entity: sensor.smart_heating_reason
+          - entity: sensor.smart_heating_demanding_trvs
+          - entity: binary_sensor.smart_heating_enabled
+          - entity: binary_sensor.smart_heating_presence
+          - entity: binary_sensor.smart_heating_demand
