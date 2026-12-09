@@ -116,6 +116,7 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self._cancel_timer: Callable[[], None] | None = None
         self._pending_tasks: set[asyncio.Task] = set()
         self._pending_service: str | None = None
+        self.last_plan: RelayPlan | None = None
 
     def _collect_tracked_entities(self) -> set[str]:
         tracked: set[str] = set(self.config_data.get(CONF_TRV_ENTITIES, []))
@@ -139,7 +140,11 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         if relay and not self._dry_run:
             state = self.hass.states.get(relay)
             if state is not None and state.state == STATE_ON:
-                self._last_on = time.monotonic()
+                now = time.monotonic()
+                # The relay was already on before startup; assume safety timers
+                # have elapsed so the current decision can take effect.
+                self._last_on = now - self._min_on_time
+                self._off_pending_since = now - self._off_delay
         decision = self._build_decision()
         self.async_set_updated_data(decision)
         if self._tracked:
@@ -295,13 +300,26 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             min_off_time=self._min_off_time,
             off_ready_at=base + self._off_delay,
         )
+        self.last_plan = plan
 
         self._cancel_pending_timer()
         if plan.action is RelayAction.TURN_ON:
+            _LOGGER.info(
+                "Turning heating relay on (%s)", decision.reason.value
+            )
             self._schedule_relay("turn_on")
         elif plan.action is RelayAction.TURN_OFF:
+            _LOGGER.info(
+                "Turning heating relay off (%s)", decision.reason.value
+            )
             self._schedule_relay("turn_off")
         elif plan.action is RelayAction.WAIT:
+            _LOGGER.info(
+                "Delaying relay %s for %.0fs (%s)",
+                "on" if desired_on else "off",
+                plan.wait,
+                decision.reason.value,
+            )
             self._cancel_timer = async_call_later(
                 self.hass, plan.wait, self._handle_timer
             )
@@ -327,6 +345,11 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             )
         finally:
             self._pending_service = None
+            # Confirm the relay moved; retry/reconcile if it didn't.
+            if not self._dry_run and self._cancel_timer is None:
+                self._cancel_timer = async_call_later(
+                    self.hass, 5, self._handle_timer
+                )
 
     def _cancel_pending_timer(self) -> None:
         """Cancel a scheduled re-evaluation, if any."""

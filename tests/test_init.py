@@ -236,6 +236,29 @@ async def test_dry_run_does_not_drive_configured_relay(hass):
     assert relay.is_on is False
 
 
+async def test_relay_on_at_startup_turns_off_when_no_demand(hass):
+    """A relay left on across restart should not be stuck by safety timers."""
+    data = _entry_data(**{CONF_MIN_ON_TIME: 300, CONF_OFF_DELAY: 60})
+    hass.states.async_set(MASTER, STATE_OFF)
+    hass.states.async_set(PRESENCE, "home")
+    hass.states.async_set(TRV, "off", {"hvac_action": "off"})
+
+    assert await async_setup_component(hass, "switch", {})
+    platform = MockEntityPlatform(
+        hass, domain="switch", platform_name="smart_heating_test"
+    )
+    relay = FakeRelay(RELAY, STATE_ON)
+    await platform.async_add_entities([relay])
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=RELAY, data=data)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(REASON_SENSOR).state == "off_master"
+    assert hass.states.get(RELAY).state == STATE_OFF
+
+
 async def test_output_switch_is_read_only(hass):
     await _setup(hass, _entry_data())
 

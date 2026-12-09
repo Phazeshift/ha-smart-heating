@@ -73,6 +73,7 @@ class HeatingDecision:
     any_demand: bool
     frost_active: bool
     demands: dict[str, bool] = field(default_factory=dict)
+    frost_trvs: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -107,11 +108,13 @@ def evaluate(
         trv.entity_id: trv_demands_heat(trv, config.hysteresis) for trv in trvs
     }
     any_demand = any(demands.values())
-    frost_active = config.frost_protection and any(
-        trv.current_temperature is not None
-        and trv.current_temperature <= config.frost_setpoint
+    frost_trvs = [
+        trv.entity_id
         for trv in trvs
-    )
+        if trv.current_temperature is not None
+        and trv.current_temperature <= config.frost_setpoint
+    ]
+    frost_active = config.frost_protection and bool(frost_trvs)
 
     if frost_active and (config.frost_overrides_master or master_enabled):
         return HeatingDecision(
@@ -122,6 +125,7 @@ def evaluate(
             any_demand=any_demand,
             frost_active=True,
             demands=demands,
+            frost_trvs=frost_trvs,
         )
 
     if not master_enabled:
@@ -133,6 +137,7 @@ def evaluate(
             any_demand=any_demand,
             frost_active=frost_active,
             demands=demands,
+            frost_trvs=frost_trvs,
         )
 
     if not any_home:
@@ -144,6 +149,7 @@ def evaluate(
             any_demand=any_demand,
             frost_active=frost_active,
             demands=demands,
+            frost_trvs=frost_trvs,
         )
 
     if not any_demand:
@@ -155,6 +161,7 @@ def evaluate(
             any_demand=False,
             frost_active=frost_active,
             demands=demands,
+            frost_trvs=frost_trvs,
         )
 
     return HeatingDecision(
@@ -165,6 +172,7 @@ def evaluate(
         any_demand=True,
         frost_active=frost_active,
         demands=demands,
+        frost_trvs=frost_trvs,
     )
 
 

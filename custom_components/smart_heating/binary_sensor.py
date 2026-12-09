@@ -102,5 +102,6 @@ class SmartHeatingDemandSensor(_SmartHeatingBinarySensor):
                 if demanding
             ],
             "frost_active": data.frost_active,
+            "frost_trvs": data.frost_trvs,
             "reason": data.reason.value,
         }
