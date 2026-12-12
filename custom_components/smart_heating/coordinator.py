@@ -125,6 +125,7 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self._cancel_timer: Callable[[], None] | None = None
         self._pending_tasks: set[asyncio.Task] = set()
         self._pending_service: str | None = None
+        self._relay_unchanged_attempts = 0
         self._ready = False
         self._startup_grace_unsub: Callable[[], None] | None = None
         self.last_plan: RelayPlan | None = None
@@ -245,6 +246,8 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         new_state = event.data.get("new_state")
         if new_state is None or new_state.state not in (STATE_ON, STATE_OFF):
             return
+        if old_state is None or old_state.state != new_state.state:
+            self._relay_unchanged_attempts = 0
         now = time.monotonic()
         new_on = self._logical_on(new_state.state)
         old_on = (
@@ -401,6 +404,7 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
     async def _async_set_relay(self, service: str) -> None:
         """Call the relay switch service."""
         relay = self.config_data.get(CONF_RELAY_SWITCH)
+        before = self.hass.states.get(relay) if relay else None
         try:
             if self._dry_run or not relay:
                 return
@@ -408,10 +412,37 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             await self.hass.services.async_call(
                 "switch", service, {"entity_id": relay}, blocking=True
             )
+        except Exception:
+            _LOGGER.exception("switch.%s failed on %s", service, relay)
         finally:
             self._pending_service = None
+            if self._dry_run or not relay:
+                return
+            after = self.hass.states.get(relay)
+            before_state = before.state if before is not None else None
+            after_state = after.state if after is not None else None
+            _LOGGER.debug(
+                "Relay %s after switch.%s: %s -> %s",
+                relay,
+                service,
+                before_state,
+                after_state,
+            )
+            if before_state is not None and before_state == after_state:
+                self._relay_unchanged_attempts += 1
+                if self._relay_unchanged_attempts == 3:
+                    _LOGGER.warning(
+                        "Relay %s did not change after switch.%s "
+                        "(still %s); check the entity and any automations "
+                        "driving it",
+                        relay,
+                        service,
+                        after_state,
+                    )
+            else:
+                self._relay_unchanged_attempts = 0
             # Confirm the relay moved; retry/reconcile if it didn't.
-            if not self._dry_run and self._cancel_timer is None:
+            if self._cancel_timer is None:
                 self._cancel_timer = async_call_later(
                     self.hass, 5, self._handle_timer
                 )
