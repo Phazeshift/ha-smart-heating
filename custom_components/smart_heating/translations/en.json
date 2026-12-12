@@ -8,7 +8,7 @@
           "trv_entities": "TRV climate entities",
           "presence_entities": "Presence entities (person / device_tracker)",
           "master_enable": "Master enable boolean",
-          "relay_switch": "Heating relay switch",
+          "relay_switch": "Heating relay entity (switch or light)",
           "dry_run": "Dry run (no relay actuation)",
           "invert_relay": "Invert relay logic (switch off = heating on)",
           "hysteresis": "Temperature hysteresis",
@@ -21,7 +21,7 @@
       }
     },
     "error": {
-      "relay_required": "Select a relay switch or enable dry run."
+      "relay_required": "Select a relay (switch or light) or enable dry run."
     },
     "abort": {
       "already_configured": "This configuration is already set up."
@@ -36,7 +36,7 @@
           "trv_entities": "TRV climate entities",
           "presence_entities": "Presence entities (person / device_tracker)",
           "master_enable": "Master enable boolean",
-          "relay_switch": "Heating relay switch",
+          "relay_switch": "Heating relay entity (switch or light)",
           "dry_run": "Dry run (no relay actuation)",
           "invert_relay": "Invert relay logic (switch off = heating on)",
           "hysteresis": "Temperature hysteresis",
@@ -49,7 +49,7 @@
       }
     },
     "error": {
-      "relay_required": "Select a relay switch or enable dry run."
+      "relay_required": "Select a relay (switch or light) or enable dry run."
     }
   }
 }

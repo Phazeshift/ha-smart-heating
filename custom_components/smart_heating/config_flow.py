@@ -91,7 +91,7 @@ def _build_schema(current: dict[str, Any]) -> vol.Schema:
                 CONF_RELAY_SWITCH,
                 default=current.get(CONF_RELAY_SWITCH),
             ): _OptionalEntitySelector(
-                selector.EntitySelectorConfig(domain="switch")
+                selector.EntitySelectorConfig(domain=["switch", "light"])
             ),
             vol.Optional(
                 CONF_DRY_RUN,

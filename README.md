@@ -22,13 +22,15 @@ Home Assistant entities and drives the physical heating relay accordingly.
 - Read-only output switch plus diagnostic binary sensors and sensors.
 - Dry-run mode to verify the logic without a relay, or without actuating a
   configured relay.
-- Optional relay inversion for active-low boiler inputs.
+- Works with `switch` or `light` relays, including optional inversion for
+  active-low boiler inputs.
 
 ## Requirements
 
 - Home Assistant 2024.6.0 or newer.
 - The TRVs, presence entities, and master boolean must already exist in Home
-  Assistant. A relay switch is optional when dry run is enabled.
+  Assistant. A relay `switch` or `light` entity is optional when dry run is
+  enabled.
 
 ## Installation
 
@@ -53,7 +55,7 @@ Smart Heating**.
 | TRV climate entities | The `climate` entities to monitor. |
 | Presence entities | `person` and/or `device_tracker` entities used for home/away. |
 | Master enable boolean | `input_boolean` gate; off disables automatic heating. |
-| Heating relay switch | The `switch` entity that drives the heating system. Required unless dry run is enabled. |
+| Heating relay entity | The `switch` or `light` entity that drives the heating system. Required unless dry run is enabled. |
 | Dry run | Compute and display the desired output without actuating any relay. |
 | Invert relay logic | Treat the relay's physical `off` as heating on (for active-low boiler inputs). |
 | Temperature hysteresis | Fallback comparison margin in °C. |
@@ -79,12 +81,15 @@ live.
 
 ### Inverting the relay
 
-Some boiler inputs are active-low: the boiler heats while the switch is `off`
+Some boiler inputs are active-low: the boiler heats while the entity is `off`
 and stops while it is `on`. Enable **Invert relay logic** to drive such a boiler
 directly. The controller keeps working in logical terms (heating on/off), calls
-the opposite `switch` service, and the output switch continues to show the
-logical heating state. The output attributes expose `invert_relay` so the
+the opposite `switch`/`light` service, and the output switch continues to show
+the logical heating state. The output attributes expose `invert_relay` so the
 physical polarity is always visible.
+
+The relay may be a `switch` or a `light` entity, so a boiler exposed as a light
+(e.g. `light.garage_boiler`) can be driven directly without a helper.
 
 ## Control logic
 

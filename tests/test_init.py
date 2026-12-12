@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from homeassistant.components.light import LightEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON
@@ -48,8 +49,8 @@ DEFAULT_TRV_ATTRS = {
 }
 
 
-class FakeRelay(SwitchEntity):
-    """A controllable switch entity used as the physical relay."""
+class _FakeRelayBase:
+    """Shared behaviour for a controllable fake relay."""
 
     _attr_should_poll = False
 
@@ -72,6 +73,14 @@ class FakeRelay(SwitchEntity):
         """Turn the relay off."""
         self._is_on = False
         self.async_write_ha_state()
+
+
+class FakeRelay(_FakeRelayBase, SwitchEntity):
+    """A controllable switch entity used as the physical relay."""
+
+
+class FakeLight(_FakeRelayBase, LightEntity):
+    """A controllable light entity used as the physical relay."""
 
 
 def _entry_data(**overrides: object) -> dict[str, object]:
@@ -105,10 +114,14 @@ async def _setup(
     relay = None
     platform = None
     if relay_entity_id:
+        domain = str(relay_entity_id).split(".", 1)[0]
+        if domain != "switch":
+            assert await async_setup_component(hass, domain, {})
         platform = MockEntityPlatform(
-            hass, domain="switch", platform_name="smart_heating_test"
+            hass, domain=domain, platform_name="smart_heating_test"
         )
-        relay = FakeRelay(str(relay_entity_id), relay_state)
+        relay_cls = FakeLight if domain == "light" else FakeRelay
+        relay = relay_cls(str(relay_entity_id), relay_state)
         await platform.async_add_entities([relay])
 
     hass.states.async_set(MASTER, STATE_OFF)
@@ -285,6 +298,26 @@ async def test_inverted_relay_logic(hass):
     assert hass.states.get(REASON_SENSOR).state == "off_master"
     assert hass.states.get(RELAY).state == STATE_ON
     assert hass.states.get(OUTPUT).state == STATE_OFF
+
+
+async def test_light_relay_with_inversion(hass):
+    """A light-domain relay is actuated with light services."""
+    light = "light.garage_boiler"
+    data = _entry_data(
+        **{CONF_RELAY_SWITCH: light, CONF_INVERT_RELAY: True}
+    )
+    await _setup(hass, data, relay_state=STATE_ON)
+
+    assert hass.states.get(light).state == STATE_ON
+    assert hass.states.get(OUTPUT).state == STATE_OFF
+
+    hass.states.async_set(MASTER, STATE_ON)
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(REASON_SENSOR).state == "heating"
+    assert hass.states.get(light).state == STATE_OFF
+    assert hass.states.get(OUTPUT).state == STATE_ON
 
 
 async def test_output_switch_is_read_only(hass):

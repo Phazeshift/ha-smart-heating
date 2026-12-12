@@ -160,6 +160,13 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         physical_on = logical_on ^ self._invert_relay
         return "turn_on" if physical_on else "turn_off"
 
+    def _relay_domain(self) -> str:
+        """Return the entity domain used to actuate the relay."""
+        relay = self.config_data.get(CONF_RELAY_SWITCH)
+        if relay and "." in relay:
+            return relay.split(".", 1)[0]
+        return "switch"
+
     async def async_start(self) -> None:
         """Compute the initial decision, start listening, and reconcile."""
         relay = self.config_data.get(CONF_RELAY_SWITCH)
@@ -365,19 +372,22 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self.last_plan = plan
 
         self._cancel_pending_timer()
+        domain = self._relay_domain()
         if plan.action is RelayAction.TURN_ON:
             service = self._relay_service(True)
             _LOGGER.info(
-                "Turning heating output on (%s); calling switch.%s",
+                "Turning heating output on (%s); calling %s.%s",
                 decision.reason.value,
+                domain,
                 service,
             )
             self._schedule_relay(service)
         elif plan.action is RelayAction.TURN_OFF:
             service = self._relay_service(False)
             _LOGGER.info(
-                "Turning heating output off (%s); calling switch.%s",
+                "Turning heating output off (%s); calling %s.%s",
                 decision.reason.value,
+                domain,
                 service,
             )
             self._schedule_relay(service)
@@ -402,18 +412,19 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         task.add_done_callback(self._pending_tasks.discard)
 
     async def _async_set_relay(self, service: str) -> None:
-        """Call the relay switch service."""
+        """Call the relay service."""
         relay = self.config_data.get(CONF_RELAY_SWITCH)
+        domain = self._relay_domain()
         before = self.hass.states.get(relay) if relay else None
         try:
             if self._dry_run or not relay:
                 return
-            _LOGGER.debug("Calling switch.%s on %s", service, relay)
+            _LOGGER.debug("Calling %s.%s on %s", domain, service, relay)
             await self.hass.services.async_call(
-                "switch", service, {"entity_id": relay}, blocking=True
+                domain, service, {"entity_id": relay}, blocking=True
             )
         except Exception:
-            _LOGGER.exception("switch.%s failed on %s", service, relay)
+            _LOGGER.exception("%s.%s failed on %s", domain, service, relay)
         finally:
             self._pending_service = None
             if self._dry_run or not relay:
@@ -422,8 +433,9 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             before_state = before.state if before is not None else None
             after_state = after.state if after is not None else None
             _LOGGER.debug(
-                "Relay %s after switch.%s: %s -> %s",
+                "Relay %s after %s.%s: %s -> %s",
                 relay,
+                domain,
                 service,
                 before_state,
                 after_state,
@@ -432,10 +444,11 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
                 self._relay_unchanged_attempts += 1
                 if self._relay_unchanged_attempts == 3:
                     _LOGGER.warning(
-                        "Relay %s did not change after switch.%s "
+                        "Relay %s did not change after %s.%s "
                         "(still %s); check the entity and any automations "
                         "driving it",
                         relay,
+                        domain,
                         service,
                         after_state,
                     )
