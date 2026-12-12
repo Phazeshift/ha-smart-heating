@@ -22,6 +22,7 @@ Home Assistant entities and drives the physical heating relay accordingly.
 - Read-only output switch plus diagnostic binary sensors and sensors.
 - Dry-run mode to verify the logic without a relay, or without actuating a
   configured relay.
+- Optional relay inversion for active-low boiler inputs.
 
 ## Requirements
 
@@ -54,6 +55,7 @@ Smart Heating**.
 | Master enable boolean | `input_boolean` gate; off disables automatic heating. |
 | Heating relay switch | The `switch` entity that drives the heating system. Required unless dry run is enabled. |
 | Dry run | Compute and display the desired output without actuating any relay. |
+| Invert relay logic | Treat the relay's physical `off` as heating on (for active-low boiler inputs). |
 | Temperature hysteresis | Fallback comparison margin in °C. |
 | Minimum on time | Minimum relay on duration before it may turn off (seconds). |
 | Minimum off time | Minimum relay off duration before it may turn on (seconds). |
@@ -75,6 +77,15 @@ The output switch reports the desired state and exposes `dry_run: true` (also
 shown on the dashboard), making it safe to test against real TRVs before going
 live.
 
+### Inverting the relay
+
+Some boiler inputs are active-low: the boiler heats while the switch is `off`
+and stops while it is `on`. Enable **Invert relay logic** to drive such a boiler
+directly. The controller keeps working in logical terms (heating on/off), calls
+the opposite `switch` service, and the output switch continues to show the
+logical heating state. The output attributes expose `invert_relay` so the
+physical polarity is always visible.
+
 ## Control logic
 
 ```
@@ -95,11 +106,15 @@ A TRV demands heat when its state is heating-capable and either its
 `hvac_action` is `heating`, or (when `hvac_action` is unavailable) its target
 temperature exceeds the current temperature plus the hysteresis margin.
 
+If a configured input entity is missing or removed, the controller waits up to
+60 seconds after startup for it to appear, then fails safe: the missing input
+counts as no demand and the relay is turned off.
+
 ## Entities
 
 | Entity | Description |
 | --- | --- |
-| `switch.smart_heating_output` | Read-only mirror of the physical relay. |
+| `switch.smart_heating_output` | Read-only mirror of the logical heating output (the physical relay, inverted when configured). |
 | `binary_sensor.smart_heating_presence` | Whether anyone is home. |
 | `binary_sensor.smart_heating_enabled` | Whether the master gate is on. |
 | `binary_sensor.smart_heating_demand` | Whether any TRV demands heat (per-TRV detail in attributes). |

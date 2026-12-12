@@ -28,6 +28,7 @@ from .const import (
     ATTR_HVAC_ACTION,
     ATTR_TARGET_TEMPERATURE,
     CONF_DRY_RUN,
+    CONF_INVERT_RELAY,
     CONF_FROST_PROTECTION,
     CONF_FROST_SETPOINT,
     CONF_HYSTERESIS,
@@ -39,6 +40,7 @@ from .const import (
     CONF_RELAY_SWITCH,
     CONF_TRV_ENTITIES,
     DEFAULT_DRY_RUN,
+    DEFAULT_INVERT_RELAY,
     DEFAULT_FROST_PROTECTION,
     DEFAULT_FROST_SETPOINT,
     DEFAULT_HYSTERESIS,
@@ -59,6 +61,10 @@ from .logic import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Wait this long for all configured inputs to appear before trusting the
+# current (possibly partial) state, so a stale config can still fail safe.
+_STARTUP_GRACE_SECONDS = 60
 
 
 def _as_float(value: Any) -> float | None:
@@ -85,6 +91,9 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self.config_data: dict[str, Any] = {**entry.data, **entry.options}
         self._dry_run = bool(
             self.config_data.get(CONF_DRY_RUN, DEFAULT_DRY_RUN)
+        )
+        self._invert_relay = bool(
+            self.config_data.get(CONF_INVERT_RELAY, DEFAULT_INVERT_RELAY)
         )
         self.controller_config = ControllerConfig(
             hysteresis=_get_float(
@@ -116,6 +125,8 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self._cancel_timer: Callable[[], None] | None = None
         self._pending_tasks: set[asyncio.Task] = set()
         self._pending_service: str | None = None
+        self._ready = False
+        self._startup_grace_unsub: Callable[[], None] | None = None
         self.last_plan: RelayPlan | None = None
 
     def _collect_tracked_entities(self) -> set[str]:
@@ -134,14 +145,32 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         """Return whether the controller is running without actuation."""
         return self._dry_run
 
+    @property
+    def invert_relay(self) -> bool:
+        """Return whether the relay polarity is inverted."""
+        return self._invert_relay
+
+    def _logical_on(self, physical_state: str) -> bool:
+        """Map a physical switch state to the logical heating output."""
+        return (physical_state == STATE_ON) ^ self._invert_relay
+
+    def _relay_service(self, logical_on: bool) -> str:
+        """Return the switch service that produces the logical state."""
+        physical_on = logical_on ^ self._invert_relay
+        return "turn_on" if physical_on else "turn_off"
+
     async def async_start(self) -> None:
         """Compute the initial decision, start listening, and reconcile."""
         relay = self.config_data.get(CONF_RELAY_SWITCH)
         if relay and not self._dry_run:
             state = self.hass.states.get(relay)
-            if state is not None and state.state == STATE_ON:
+            if (
+                state is not None
+                and state.state in (STATE_ON, STATE_OFF)
+                and self._logical_on(state.state)
+            ):
                 now = time.monotonic()
-                # The relay was already on before startup; assume safety timers
+                # Heating was already on before startup; assume safety timers
                 # have elapsed so the current decision can take effect.
                 self._last_on = now - self._min_on_time
                 self._off_pending_since = now - self._off_delay
@@ -156,6 +185,12 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
                 )
             )
         self._reconcile(decision)
+        if not self._ready:
+            self._startup_grace_unsub = async_call_later(
+                self.hass,
+                _STARTUP_GRACE_SECONDS,
+                self._handle_startup_grace,
+            )
 
     async def async_stop(self) -> None:
         """Stop listening and cancel any scheduled work."""
@@ -163,6 +198,7 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             unsub()
         self._unsubs.clear()
         self._cancel_pending_timer()
+        self._cancel_startup_grace()
         for task in list(self._pending_tasks):
             task.cancel()
         self._pending_tasks.clear()
@@ -187,22 +223,40 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         self._reevaluate()
 
     @callback
+    def _handle_startup_grace(self, now: datetime) -> None:
+        """Start acting on the best available state after the startup grace."""
+        self._startup_grace_unsub = None
+        self._ready = True
+        self._reevaluate()
+
+    def _cancel_startup_grace(self) -> None:
+        """Cancel the pending startup grace timer, if any."""
+        if self._startup_grace_unsub is not None:
+            self._startup_grace_unsub()
+            self._startup_grace_unsub = None
+
+    @callback
     def _track_relay_transition(self, event: Event) -> None:
-        """Record when the physical relay turns on or off."""
+        """Record when the logical heating output turns on or off."""
         relay = self.config_data.get(CONF_RELAY_SWITCH)
         if event.data.get("entity_id") != relay:
             return
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
-        if new_state is None:
+        if new_state is None or new_state.state not in (STATE_ON, STATE_OFF):
             return
         now = time.monotonic()
-        if new_state.state == STATE_ON:
-            if old_state is None or old_state.state != STATE_ON:
-                self._last_on = now
-        elif new_state.state == STATE_OFF:
-            if old_state is None or old_state.state != STATE_OFF:
-                self._last_off = now
+        new_on = self._logical_on(new_state.state)
+        old_on = (
+            self._logical_on(old_state.state)
+            if old_state is not None
+            and old_state.state in (STATE_ON, STATE_OFF)
+            else None
+        )
+        if new_on and old_on is not True:
+            self._last_on = now
+        elif not new_on and old_on is not False:
+            self._last_off = now
 
     def _inputs_ready(self) -> bool:
         """Return whether all configured input entities exist yet."""
@@ -271,11 +325,16 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
         if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             self._cancel_pending_timer()
             return
-        if not self._inputs_ready():
-            self._cancel_pending_timer()
-            return
+        if not self._ready:
+            # Wait for every configured input before trusting partial state.
+            # Once ready, a later disappearance must still be acted on.
+            if not self._inputs_ready():
+                self._cancel_pending_timer()
+                return
+            self._ready = True
+            self._cancel_startup_grace()
 
-        relay_on = state.state == STATE_ON
+        relay_on = self._logical_on(state.state)
         now = time.monotonic()
         desired_on = decision.heating
 
@@ -304,15 +363,21 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
 
         self._cancel_pending_timer()
         if plan.action is RelayAction.TURN_ON:
+            service = self._relay_service(True)
             _LOGGER.info(
-                "Turning heating relay on (%s)", decision.reason.value
+                "Turning heating output on (%s); calling switch.%s",
+                decision.reason.value,
+                service,
             )
-            self._schedule_relay("turn_on")
+            self._schedule_relay(service)
         elif plan.action is RelayAction.TURN_OFF:
+            service = self._relay_service(False)
             _LOGGER.info(
-                "Turning heating relay off (%s)", decision.reason.value
+                "Turning heating output off (%s); calling switch.%s",
+                decision.reason.value,
+                service,
             )
-            self._schedule_relay("turn_off")
+            self._schedule_relay(service)
         elif plan.action is RelayAction.WAIT:
             _LOGGER.info(
                 "Delaying relay %s for %.0fs (%s)",

@@ -9,6 +9,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.smart_heating.const import (
     CONF_DRY_RUN,
+    CONF_INVERT_RELAY,
     CONF_FROST_PROTECTION,
     CONF_FROST_SETPOINT,
     CONF_HYSTERESIS,
@@ -29,6 +30,7 @@ USER_INPUT = {
     CONF_MASTER_ENABLE: "input_boolean.heating_enabled",
     CONF_RELAY_SWITCH: "switch.boiler",
     CONF_DRY_RUN: False,
+    CONF_INVERT_RELAY: False,
     CONF_HYSTERESIS: 0.5,
     CONF_MIN_ON_TIME: 300,
     CONF_MIN_OFF_TIME: 300,

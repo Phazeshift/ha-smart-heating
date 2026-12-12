@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.smart_heating.const import (
     CONF_DRY_RUN,
+    CONF_INVERT_RELAY,
     CONF_FROST_PROTECTION,
     CONF_FROST_SETPOINT,
     CONF_HYSTERESIS,
@@ -80,6 +81,7 @@ def _entry_data(**overrides: object) -> dict[str, object]:
         CONF_MASTER_ENABLE: MASTER,
         CONF_RELAY_SWITCH: RELAY,
         CONF_DRY_RUN: False,
+        CONF_INVERT_RELAY: False,
         CONF_HYSTERESIS: 0.5,
         CONF_MIN_ON_TIME: 0,
         CONF_MIN_OFF_TIME: 0,
@@ -257,6 +259,32 @@ async def test_relay_on_at_startup_turns_off_when_no_demand(hass):
 
     assert hass.states.get(REASON_SENSOR).state == "off_master"
     assert hass.states.get(RELAY).state == STATE_OFF
+
+
+async def test_inverted_relay_logic(hass):
+    """Inverting the relay treats a physical off switch as heating on."""
+    data = _entry_data(**{CONF_INVERT_RELAY: True})
+    await _setup(hass, data, relay_state=STATE_ON)
+
+    assert hass.states.get(RELAY).state == STATE_ON
+    assert hass.states.get(OUTPUT).state == STATE_OFF
+    assert hass.states.get(OUTPUT).attributes["invert_relay"] is True
+
+    hass.states.async_set(MASTER, STATE_ON)
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(REASON_SENSOR).state == "heating"
+    assert hass.states.get(RELAY).state == STATE_OFF
+    assert hass.states.get(OUTPUT).state == STATE_ON
+
+    hass.states.async_set(MASTER, STATE_OFF)
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(REASON_SENSOR).state == "off_master"
+    assert hass.states.get(RELAY).state == STATE_ON
+    assert hass.states.get(OUTPUT).state == STATE_OFF
 
 
 async def test_output_switch_is_read_only(hass):

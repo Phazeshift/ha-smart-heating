@@ -64,7 +64,7 @@ class SmartHeatingRelaySwitch(SmartHeatingEntity, SwitchEntity):
         state = self.hass.states.get(relay)
         if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return None
-        return state.state == STATE_ON
+        return (state.state == STATE_ON) ^ self.coordinator.invert_relay
 
     @property
     def available(self) -> bool:
@@ -76,7 +76,10 @@ class SmartHeatingRelaySwitch(SmartHeatingEntity, SwitchEntity):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         """Expose the control mode and the configured relay."""
-        attrs: dict[str, object] = {"dry_run": self.coordinator.dry_run}
+        attrs: dict[str, object] = {
+            "dry_run": self.coordinator.dry_run,
+            "invert_relay": self.coordinator.invert_relay,
+        }
         if self.relay_entity_id:
             attrs["relay"] = self.relay_entity_id
         return attrs

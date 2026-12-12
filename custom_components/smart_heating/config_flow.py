@@ -17,6 +17,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_DRY_RUN,
+    CONF_INVERT_RELAY,
     CONF_FROST_PROTECTION,
     CONF_FROST_SETPOINT,
     CONF_HYSTERESIS,
@@ -28,6 +29,7 @@ from .const import (
     CONF_RELAY_SWITCH,
     CONF_TRV_ENTITIES,
     DEFAULT_DRY_RUN,
+    DEFAULT_INVERT_RELAY,
     DEFAULT_FROST_PROTECTION,
     DEFAULT_FROST_SETPOINT,
     DEFAULT_HYSTERESIS,
@@ -94,6 +96,10 @@ def _build_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_DRY_RUN,
                 default=current.get(CONF_DRY_RUN, DEFAULT_DRY_RUN),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_INVERT_RELAY,
+                default=current.get(CONF_INVERT_RELAY, DEFAULT_INVERT_RELAY),
             ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_HYSTERESIS,

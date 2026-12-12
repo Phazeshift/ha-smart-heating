@@ -10,6 +10,7 @@ CONF_PRESENCE_ENTITIES = "presence_entities"
 CONF_MASTER_ENABLE = "master_enable"
 CONF_RELAY_SWITCH = "relay_switch"
 CONF_DRY_RUN = "dry_run"
+CONF_INVERT_RELAY = "invert_relay"
 CONF_HYSTERESIS = "hysteresis"
 CONF_MIN_ON_TIME = "min_on_time"
 CONF_MIN_OFF_TIME = "min_off_time"
@@ -18,6 +19,7 @@ CONF_FROST_PROTECTION = "frost_protection"
 CONF_FROST_SETPOINT = "frost_setpoint"
 
 DEFAULT_DRY_RUN = False
+DEFAULT_INVERT_RELAY = False
 DEFAULT_HYSTERESIS = 0.5
 DEFAULT_MIN_ON_TIME = 300
 DEFAULT_MIN_OFF_TIME = 300
