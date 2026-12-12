@@ -16,7 +16,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -392,7 +392,7 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             )
             self._schedule_relay(service)
         elif plan.action is RelayAction.WAIT:
-            _LOGGER.info(
+            _LOGGER.debug(
                 "Delaying relay %s for %.0fs (%s)",
                 "on" if desired_on else "off",
                 plan.wait,
@@ -427,38 +427,46 @@ class SmartHeatingCoordinator(DataUpdateCoordinator[HeatingDecision]):
             _LOGGER.exception("%s.%s failed on %s", domain, service, relay)
         finally:
             self._pending_service = None
-            if self._dry_run or not relay:
-                return
-            after = self.hass.states.get(relay)
-            before_state = before.state if before is not None else None
-            after_state = after.state if after is not None else None
-            _LOGGER.debug(
-                "Relay %s after %s.%s: %s -> %s",
-                relay,
-                domain,
-                service,
-                before_state,
-                after_state,
-            )
-            if before_state is not None and before_state == after_state:
-                self._relay_unchanged_attempts += 1
-                if self._relay_unchanged_attempts == 3:
-                    _LOGGER.warning(
-                        "Relay %s did not change after %s.%s "
-                        "(still %s); check the entity and any automations "
-                        "driving it",
-                        relay,
-                        domain,
-                        service,
-                        after_state,
-                    )
-            else:
-                self._relay_unchanged_attempts = 0
-            # Confirm the relay moved; retry/reconcile if it didn't.
-            if self._cancel_timer is None:
-                self._cancel_timer = async_call_later(
-                    self.hass, 5, self._handle_timer
+            if not self._dry_run and relay:
+                self._handle_relay_result(relay, domain, service, before)
+
+    def _handle_relay_result(
+        self,
+        relay: str,
+        domain: str,
+        service: str,
+        before: State | None,
+    ) -> None:
+        """Log the actuation result and schedule a confirmation retry."""
+        after = self.hass.states.get(relay)
+        before_state = before.state if before is not None else None
+        after_state = after.state if after is not None else None
+        _LOGGER.debug(
+            "Relay %s after %s.%s: %s -> %s",
+            relay,
+            domain,
+            service,
+            before_state,
+            after_state,
+        )
+        if before_state is not None and before_state == after_state:
+            self._relay_unchanged_attempts += 1
+            if self._relay_unchanged_attempts == 3:
+                _LOGGER.warning(
+                    "Relay %s did not change after %s.%s (still %s); "
+                    "check the entity and any automations driving it",
+                    relay,
+                    domain,
+                    service,
+                    after_state,
                 )
+        else:
+            self._relay_unchanged_attempts = 0
+        # Confirm the relay moved; retry/reconcile if it didn't.
+        if self._cancel_timer is None:
+            self._cancel_timer = async_call_later(
+                self.hass, 5, self._handle_timer
+            )
 
     def _cancel_pending_timer(self) -> None:
         """Cancel a scheduled re-evaluation, if any."""
